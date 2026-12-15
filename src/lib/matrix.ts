@@ -11,37 +11,39 @@ export interface StratumDistanceMatrix {
   /** Fixed universal distance scale shared by all matrices: [0, 1] where 0 = identical, 1 = completely unrelated */
   scaleMin: 0;
   scaleMax: 1;
-  /** Articles in this (journal, year) stratum, ordered Translated first then Untranslated, then by DOI */
-  articles: Article[];
-  /** Symmetric N x N matrix of overlap distances in [0, 1] */
+  /** Rows: strictly Translated articles in this (journal, year) stratum, sorted by DOI */
+  translatedArticles: Article[];
+  /** Columns: strictly Untranslated articles in this (journal, year) stratum, sorted by DOI */
+  untranslatedArticles: Article[];
+  /** Rectangular M x K matrix where distances[r][c] = distance(translatedArticles[r], untranslatedArticles[c]) in [0, 1] */
   distances: number[][];
-  /** Symmetric N x N matrix of full OverlapBreakdown objects */
+  /** Rectangular M x K matrix of full OverlapBreakdown objects for each Translated x Untranslated pair */
   breakdowns: OverlapBreakdown[][];
-  /** Summary statistics for off-diagonal pairs (i < j) */
-  offDiagonalMean: number | null;
-  offDiagonalMin: number | null;
-  offDiagonalMax: number | null;
-  /** Set of active pairing keys ("idA::idB" and "idB::idA") within this stratum */
+  /** Summary statistics across all Translated x Untranslated entries in this stratum */
+  meanDistance: number | null;
+  minDistance: number | null;
+  maxDistance: number | null;
+  /** Set of active pairing keys ("translatedId::untranslatedId") within this stratum */
   activePairKeys: Set<string>;
 }
 
 /**
- * Computes one symmetric N x N pairwise topic-distance matrix per (journal, year) stratum.
- * All matrices share the exact same global IDF weighting and fixed [0.000, 1.000] distance scale
- * (0.000 = perfect topic overlap / identical, 1.000 = completely unrelated).
+ * Computes one bipartite M x K Translated × Untranslated topic-distance matrix per (journal, year) stratum.
+ * Enforces strictly Translated (rows) vs. Untranslated (columns) pairings—no T↔T or U↔U entries are computed.
+ * All matrices share the exact same global corpus IDF weighting and fixed [0.000, 1.000] distance scale
+ * (0.000 = perfect topic overlap, 1.000 = completely unrelated).
  */
 export function buildStratumDistanceMatrices(
   articles: Article[],
   metric: ScoringMetric = 'hybrid',
   activePairs: ArticlePair[] = []
 ): StratumDistanceMatrix[] {
-  // Compute a single global IDF table across the full corpus so distances are directly comparable across all strata
+  // Single global IDF table across the full corpus so distances are directly comparable across all strata
   const globalIdf = buildCorpusIdf(articles);
 
   const activePairLookup = new Set<string>();
   for (const p of activePairs) {
     activePairLookup.add(`${p.translatedId}::${p.untranslatedId}`);
-    activePairLookup.add(`${p.untranslatedId}::${p.translatedId}`);
   }
 
   // Group articles strictly by normalized journal + publication year
@@ -64,58 +66,42 @@ export function buildStratumDistanceMatrices(
   const matrices: StratumDistanceMatrix[] = [];
 
   for (const [key, entry] of stratumMap.entries()) {
-    // Deterministic ordering: Translated articles first, then Untranslated, sorted by DOI
-    const sortedArticles = [...entry.articles].sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'translated' ? -1 : 1;
-      return a.doi.localeCompare(b.doi);
-    });
+    const translatedArticles = entry.articles
+      .filter((a) => a.kind === 'translated')
+      .sort((a, b) => a.doi.localeCompare(b.doi));
 
-    const n = sortedArticles.length;
-    const distances: number[][] = Array.from({ length: n }, () => Array<number>(n).fill(0));
-    const breakdowns: OverlapBreakdown[][] = Array.from({ length: n }, () =>
-      new Array<OverlapBreakdown>(n)
+    const untranslatedArticles = entry.articles
+      .filter((a) => a.kind === 'untranslated')
+      .sort((a, b) => a.doi.localeCompare(b.doi));
+
+    const m = translatedArticles.length;
+    const k = untranslatedArticles.length;
+
+    const distances: number[][] = Array.from({ length: m }, () => Array<number>(k).fill(0));
+    const breakdowns: OverlapBreakdown[][] = Array.from({ length: m }, () =>
+      new Array<OverlapBreakdown>(k)
     );
 
-    const offDiagonalValues: number[] = [];
+    const allValues: number[] = [];
     const stratumActivePairs = new Set<string>();
 
-    for (let i = 0; i < n; i++) {
-      // Exact self-distance on diagonal
-      const selfBreakdown: OverlapBreakdown = {
-        distance: 0,
-        hybridDistance: 0,
-        lexicalDistance: 0,
-        conceptDistance: 0,
-        jsdDistance: 0,
-        jaccardDistance: 0,
-        sharedTerms: sortedArticles[i].topics.map((t) => t.name).slice(0, 8),
-        translatedOnlyTerms: [],
-        untranslatedOnlyTerms: [],
-      };
-      distances[i][i] = 0;
-      breakdowns[i][i] = selfBreakdown;
+    for (let r = 0; r < m; r++) {
+      const tArt = translatedArticles[r];
+      for (let c = 0; c < k; c++) {
+        const uArt = untranslatedArticles[c];
+        const bd = computeTopicOverlap(tArt, uArt, globalIdf, metric);
+        distances[r][c] = bd.distance;
+        breakdowns[r][c] = bd;
+        allValues.push(bd.distance);
 
-      for (let j = i + 1; j < n; j++) {
-        const bd = computeTopicOverlap(sortedArticles[i], sortedArticles[j], globalIdf, metric);
-        distances[i][j] = bd.distance;
-        distances[j][i] = bd.distance;
-        breakdowns[i][j] = bd;
-        breakdowns[j][i] = {
-          ...bd,
-          translatedOnlyTerms: bd.untranslatedOnlyTerms,
-          untranslatedOnlyTerms: bd.translatedOnlyTerms,
-        };
-        offDiagonalValues.push(bd.distance);
-
-        const pairKey = `${sortedArticles[i].id}::${sortedArticles[j].id}`;
+        const pairKey = `${tArt.id}::${uArt.id}`;
         if (activePairLookup.has(pairKey)) {
           stratumActivePairs.add(pairKey);
-          stratumActivePairs.add(`${sortedArticles[j].id}::${sortedArticles[i].id}`);
         }
       }
     }
 
-    const groups = Array.from(new Set(sortedArticles.map((a) => a.group))).sort();
+    const groups = Array.from(new Set(entry.articles.map((a) => a.group))).sort();
 
     matrices.push({
       key,
@@ -125,15 +111,14 @@ export function buildStratumDistanceMatrices(
       metric,
       scaleMin: 0,
       scaleMax: 1,
-      articles: sortedArticles,
+      translatedArticles,
+      untranslatedArticles,
       distances,
       breakdowns,
-      offDiagonalMean:
-        offDiagonalValues.length > 0
-          ? offDiagonalValues.reduce((s, v) => s + v, 0) / offDiagonalValues.length
-          : null,
-      offDiagonalMin: offDiagonalValues.length > 0 ? Math.min(...offDiagonalValues) : null,
-      offDiagonalMax: offDiagonalValues.length > 0 ? Math.max(...offDiagonalValues) : null,
+      meanDistance:
+        allValues.length > 0 ? allValues.reduce((s, v) => s + v, 0) / allValues.length : null,
+      minDistance: allValues.length > 0 ? Math.min(...allValues) : null,
+      maxDistance: allValues.length > 0 ? Math.max(...allValues) : null,
       activePairKeys: stratumActivePairs,
     });
   }
@@ -147,21 +132,14 @@ export function buildStratumDistanceMatrices(
 /**
  * Calibrated universal heatmap color ramp on fixed [0.000, 1.000] scale.
  * Lower distance (closer to 0 = closely related) -> cool emerald/teal.
- * Mid distance (~0.5) -> pale neutral slate/amber.
+ * Mid distance (~0.5) -> pale amber.
  * Higher distance (closer to 1 = unrelated) -> deep crimson/rose.
  * Guarantees accessible WCAG text contrast for every cell value.
  */
-export function getMatrixCellStyle(distance: number, isDiagonal: boolean): {
+export function getMatrixCellStyle(distance: number): {
   backgroundColor: string;
   textColor: string;
 } {
-  if (isDiagonal) {
-    return {
-      backgroundColor: '#F1F5F9',
-      textColor: '#64748B',
-    };
-  }
-
   const d = Math.max(0, Math.min(1, distance));
 
   // 10-step calibrated scientific ramp anchored identically across all matrices to [0.0, 1.0]

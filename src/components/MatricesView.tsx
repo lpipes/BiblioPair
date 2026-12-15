@@ -38,19 +38,10 @@ const SCALE_STOPS = [
   { label: '0.9–1.0', sample: 0.95 },
 ];
 
-function getArticleCode(articles: Article[], index: number): string {
-  const target = articles[index];
-  let sameKindCount = 0;
-  for (let k = 0; k <= index; k++) {
-    if (articles[k].kind === target.kind) sameKindCount++;
-  }
-  return `${target.kind === 'translated' ? 'T' : 'U'}${sameKindCount}`;
-}
-
 interface SelectedCellRef {
   matrixKey: string;
-  row: number;
-  col: number;
+  row: number; // index into matrix.translatedArticles
+  col: number; // index into matrix.untranslatedArticles
 }
 
 export function MatricesView({
@@ -79,7 +70,8 @@ export function MatricesView({
         m.journal,
         String(m.year),
         ...m.groups,
-        ...m.articles.map((a) => `${a.doi} ${a.title}`),
+        ...m.translatedArticles.map((a) => `${a.doi} ${a.title}`),
+        ...m.untranslatedArticles.map((a) => `${a.doi} ${a.title}`),
       ]
         .join(' ')
         .toLowerCase();
@@ -87,24 +79,25 @@ export function MatricesView({
     });
   }, [allMatrices, activeGroup, searchQuery]);
 
-  // Default inspector selection to the first off-diagonal cell of the first visible matrix
+  // Default inspector selection to the first Translated x Untranslated cell of the first populated matrix
   const resolvedSelection = useMemo(() => {
-    if (filteredMatrices.length === 0) return null;
+    const populated = filteredMatrices.filter(
+      (m) => m.translatedArticles.length > 0 && m.untranslatedArticles.length > 0
+    );
+    if (populated.length === 0) return null;
 
     if (selectedCell) {
-      const m = filteredMatrices.find((item) => item.key === selectedCell.matrixKey);
+      const m = populated.find((item) => item.key === selectedCell.matrixKey);
       if (
         m &&
-        selectedCell.row < m.articles.length &&
-        selectedCell.col < m.articles.length
+        selectedCell.row < m.translatedArticles.length &&
+        selectedCell.col < m.untranslatedArticles.length
       ) {
         return { matrix: m, row: selectedCell.row, col: selectedCell.col };
       }
     }
 
-    const first = filteredMatrices[0];
-    const defaultCol = first.articles.length > 2 ? 2 : first.articles.length > 1 ? 1 : 0;
-    return { matrix: first, row: 0, col: defaultCol };
+    return { matrix: populated[0], row: 0, col: 0 };
   }, [filteredMatrices, selectedCell]);
 
   const handleExportSingleCsv = (m: StratumDistanceMatrix) => {
@@ -136,12 +129,12 @@ export function MatricesView({
     );
   };
 
-  const totalPairwiseEntries = useMemo(
+  const totalTuPairs = useMemo(
     () =>
-      filteredMatrices.reduce((acc, m) => {
-        const n = m.articles.length;
-        return acc + (n * (n - 1)) / 2;
-      }, 0),
+      filteredMatrices.reduce(
+        (acc, m) => acc + m.translatedArticles.length * m.untranslatedArticles.length,
+        0
+      ),
     [filteredMatrices]
   );
 
@@ -150,21 +143,25 @@ export function MatricesView({
       {/* Page Header & Bulk Matrix Exports */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Pairwise Distance Matrices</h1>
+          <h1 className="text-xl font-semibold text-slate-900">
+            Translated × Untranslated Distance Matrices
+          </h1>
           <p className="mt-1 text-sm text-slate-600">
-            One symmetric <span className="font-mono text-slate-800">N × N</span> topic-distance
-            matrix per journal and publication year (<span className="font-mono tabular-nums text-slate-900">{filteredMatrices.length}</span>{' '}
+            One pairwise topic-distance matrix per journal and publication year comparing strictly{' '}
+            <strong className="font-medium text-slate-800">Translated rows</strong> against{' '}
+            <strong className="font-medium text-slate-800">Untranslated columns</strong> (
+            <span className="font-mono tabular-nums text-slate-900">{filteredMatrices.length}</span>{' '}
             {filteredMatrices.length === 1 ? 'matrix' : 'matrices'} ·{' '}
-            <span className="font-mono tabular-nums text-slate-900">{totalPairwiseEntries}</span>{' '}
-            unique article pairs). Higher values indicate less topical relatedness.
+            <span className="font-mono tabular-nums text-slate-900">{totalTuPairs}</span> T×U
+            comparisons). Same-role pairs (T×T and U×U) are excluded.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleExportAllLongCsv}
-            disabled={filteredMatrices.length === 0}
+            disabled={totalTuPairs === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -173,7 +170,7 @@ export function MatricesView({
           <button
             type="button"
             onClick={handleExportAllJson}
-            disabled={filteredMatrices.length === 0}
+            disabled={totalTuPairs === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <FileJson className="w-3.5 h-3.5" aria-hidden="true" />
@@ -193,20 +190,24 @@ export function MatricesView({
               Shared Distance Scale Across All Matrices (Fixed 0.000 – 1.000)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Every matrix uses the same global corpus IDF weighting and fixed color bounds so distances are directly comparable across journals and years.
+              Every matrix shares the same global corpus IDF weighting and fixed color bounds so
+              Translated × Untranslated distances are directly comparable across journals and years.
             </p>
           </div>
-          <p className="text-xs text-slate-600 whitespace-nowrap shrink-0">
-            <span className="font-mono font-medium text-slate-900">T</span> = Translated ·{' '}
-            <span className="font-mono font-medium text-slate-900">U</span> = Untranslated ·{' '}
-            <span className="inline-block w-2.5 h-2.5 align-middle border-2 border-blue-700 mr-1" aria-hidden="true" />
+          <p className="text-xs text-slate-600 sm:whitespace-nowrap shrink-0">
+            <span className="font-mono font-medium text-slate-900">Rows (T)</span> = Translated ·{' '}
+            <span className="font-mono font-medium text-slate-900">Cols (U)</span> = Untranslated ·{' '}
+            <span
+              className="inline-block w-2.5 h-2.5 align-middle border-2 border-blue-700 mr-1"
+              aria-hidden="true"
+            />
             Active pairing
           </p>
         </div>
 
         <div className="mt-3 grid grid-cols-10 gap-px bg-slate-200 border border-slate-200 rounded overflow-hidden">
           {SCALE_STOPS.map((stop) => {
-            const { backgroundColor, textColor } = getMatrixCellStyle(stop.sample, false);
+            const { backgroundColor, textColor } = getMatrixCellStyle(stop.sample);
             return (
               <div
                 key={stop.label}
@@ -300,7 +301,7 @@ export function MatricesView({
           <h2 className="text-base font-semibold text-slate-900">No journal-year matrices match</h2>
           <p className="mt-1.5 text-sm text-slate-500">
             {articles.length === 0
-              ? 'Import DOIs to generate pairwise distance matrices per journal and publication year.'
+              ? 'Import DOIs to generate Translated × Untranslated distance matrices per journal and publication year.'
               : 'Try clearing your search or switching the active domain group.'}
           </p>
           <button
@@ -316,12 +317,13 @@ export function MatricesView({
           {/* Matrices Column */}
           <div className="xl:col-span-8 space-y-6">
             {filteredMatrices.map((matrix) => {
-              const codes = matrix.articles.map((_, idx) => getArticleCode(matrix.articles, idx));
+              const hasCells =
+                matrix.translatedArticles.length > 0 && matrix.untranslatedArticles.length > 0;
 
               return (
                 <article
                   key={matrix.key}
-                  aria-label={`${matrix.journal} ${matrix.year} pairwise distance matrix`}
+                  aria-label={`${matrix.journal} ${matrix.year} translated by untranslated distance matrix`}
                   className="bg-white border border-slate-200 rounded-lg overflow-hidden"
                 >
                   {/* Matrix Card Header */}
@@ -330,16 +332,27 @@ export function MatricesView({
                       <p className="text-xs text-slate-500">
                         <span>{matrix.groups.join(' · ')}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{matrix.articles.length}×{matrix.articles.length}</span>
+                        <span className="font-mono tabular-nums">
+                          {matrix.translatedArticles.length}T × {matrix.untranslatedArticles.length}U
+                        </span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span>
-                          Mean off-diag:{' '}
+                          Mean T×U:{' '}
                           <span className="font-mono tabular-nums font-medium text-slate-800">
-                            {matrix.offDiagonalMean !== null
-                              ? matrix.offDiagonalMean.toFixed(3)
-                              : '—'}
+                            {matrix.meanDistance !== null ? matrix.meanDistance.toFixed(3) : '—'}
                           </span>
                         </span>
+                        {matrix.minDistance !== null && (
+                          <>
+                            <span className="mx-1.5" aria-hidden="true">·</span>
+                            <span>
+                              Best:{' '}
+                              <span className="font-mono tabular-nums font-medium text-emerald-700">
+                                {matrix.minDistance.toFixed(3)}
+                              </span>
+                            </span>
+                          </>
+                        )}
                       </p>
                       <h2 className="mt-0.5 text-base font-semibold text-slate-900 truncate">
                         {matrix.journal}{' '}
@@ -352,110 +365,173 @@ export function MatricesView({
                     <button
                       type="button"
                       onClick={() => handleExportSingleCsv(matrix)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 self-start sm:self-center"
+                      disabled={!hasCells}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0 self-start sm:self-center"
                     >
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Matrix CSV</span>
                     </button>
                   </div>
 
-                  {/* Symmetric N x N Heatmap Table */}
+                  {/* Bipartite M x K Translated (rows) x Untranslated (columns) Heatmap Table */}
                   <div className="p-5 overflow-x-auto">
-                    <table className="w-full border-separate border-spacing-[2px] text-center">
-                      <thead>
-                        <tr>
-                          <th className="p-1.5 text-left text-[11px] font-mono font-medium text-slate-400 w-24">
-                            [0.0–1.0]
-                          </th>
-                          {matrix.articles.map((art, colIdx) => (
-                            <th
-                              key={art.id}
-                              scope="col"
-                              title={`${codes[colIdx]} · ${art.doi} — ${art.title}`}
-                              className="p-1.5 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap"
-                            >
-                              {codes[colIdx]}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {matrix.articles.map((rowArt, rowIdx) => (
-                          <tr key={rowArt.id}>
-                            <th
-                              scope="row"
-                              title={`${codes[rowIdx]} · ${rowArt.doi} — ${rowArt.title}`}
-                              className="pr-2 py-1 text-left whitespace-nowrap"
-                            >
-                              <span className="font-mono text-xs font-semibold text-slate-900">
-                                {codes[rowIdx]}
-                              </span>
-                              <span className="ml-1.5 font-mono text-[11px] text-slate-400 hidden sm:inline">
-                                {rowArt.doi.split('/').pop()?.slice(0, 14)}
-                              </span>
-                            </th>
-
-                            {matrix.articles.map((colArt, colIdx) => {
-                              const dist = matrix.distances[rowIdx][colIdx];
-                              const isDiag = rowIdx === colIdx;
-                              const isActivePair = matrix.activePairKeys.has(
-                                `${rowArt.id}::${colArt.id}`
-                              );
-                              const isSelected =
-                                resolvedSelection?.matrix.key === matrix.key &&
-                                resolvedSelection.row === rowIdx &&
-                                resolvedSelection.col === colIdx;
-                              const { backgroundColor, textColor } = getMatrixCellStyle(
-                                dist,
-                                isDiag
-                              );
-
-                              return (
-                                <td key={colArt.id} className="p-0">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedCell({
-                                        matrixKey: matrix.key,
-                                        row: rowIdx,
-                                        col: colIdx,
-                                      })
-                                    }
-                                    aria-label={`Distance between ${codes[rowIdx]} (${rowArt.doi}) and ${codes[colIdx]} (${colArt.doi}): ${dist.toFixed(3)}${isActivePair ? ', active pairing' : ''}`}
-                                    style={{ backgroundColor, color: textColor }}
-                                    className={`w-full min-w-[60px] h-11 font-mono text-xs font-medium tabular-nums rounded-[3px] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-offset-1 ${
-                                      isSelected
-                                        ? 'ring-2 ring-slate-900 ring-offset-1 font-semibold'
-                                        : isActivePair
-                                          ? 'outline-2 -outline-offset-2 outline-blue-700'
-                                          : 'hover:opacity-90'
-                                    }`}
+                    {!hasCells ? (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2.5">
+                        This stratum currently has{' '}
+                        <span className="font-mono font-medium">{matrix.translatedArticles.length}</span>{' '}
+                        translated and{' '}
+                        <span className="font-mono font-medium">{matrix.untranslatedArticles.length}</span>{' '}
+                        untranslated articles. Both roles are required to compute Translated ×
+                        Untranslated distances (same-role pairs are disallowed).
+                      </p>
+                    ) : (
+                      <>
+                        <table className="w-full border-separate border-spacing-[2px] text-center">
+                          <thead>
+                            <tr>
+                              <th className="p-1.5 text-left text-[11px] font-mono font-medium text-slate-400 w-36 whitespace-nowrap">
+                                Translated \ Untrans.
+                              </th>
+                              {matrix.untranslatedArticles.map((uArt, colIdx) => {
+                                const colCode = `U${colIdx + 1}`;
+                                return (
+                                  <th
+                                    key={uArt.id}
+                                    scope="col"
+                                    title={`${colCode} · ${uArt.doi} — ${uArt.title}`}
+                                    className="p-1.5 text-center whitespace-nowrap"
                                   >
-                                    {dist.toFixed(3)}
-                                  </button>
-                                </td>
+                                    <span className="block font-mono text-xs font-semibold text-slate-900">
+                                      {colCode}
+                                    </span>
+                                    <span className="block font-mono text-[10px] font-normal text-slate-400">
+                                      {uArt.doi.split('/').pop()?.slice(0, 14)}
+                                    </span>
+                                  </th>
+                                );
+                              })}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {matrix.translatedArticles.map((tArt, rowIdx) => {
+                              const rowCode = `T${rowIdx + 1}`;
+                              return (
+                                <tr key={tArt.id}>
+                                  <th
+                                    scope="row"
+                                    title={`${rowCode} · ${tArt.doi} — ${tArt.title}`}
+                                    className="pr-3 py-1 text-left whitespace-nowrap"
+                                  >
+                                    <span className="font-mono text-xs font-semibold text-slate-900">
+                                      {rowCode}
+                                    </span>
+                                    <span className="ml-1.5 font-mono text-[11px] font-normal text-slate-400 hidden sm:inline">
+                                      {tArt.doi.split('/').pop()?.slice(0, 14)}
+                                    </span>
+                                  </th>
+
+                                  {matrix.untranslatedArticles.map((uArt, colIdx) => {
+                                    const colCode = `U${colIdx + 1}`;
+                                    const dist = matrix.distances[rowIdx][colIdx];
+                                    const isActivePair = matrix.activePairKeys.has(
+                                      `${tArt.id}::${uArt.id}`
+                                    );
+                                    const isSelected =
+                                      resolvedSelection?.matrix.key === matrix.key &&
+                                      resolvedSelection.row === rowIdx &&
+                                      resolvedSelection.col === colIdx;
+                                    const { backgroundColor, textColor } = getMatrixCellStyle(dist);
+
+                                    return (
+                                      <td key={uArt.id} className="p-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedCell({
+                                              matrixKey: matrix.key,
+                                              row: rowIdx,
+                                              col: colIdx,
+                                            })
+                                          }
+                                          aria-label={`Distance between Translated ${rowCode} (${tArt.doi}) and Untranslated ${colCode} (${uArt.doi}): ${dist.toFixed(3)}${isActivePair ? ', active pairing' : ''}`}
+                                          style={{ backgroundColor, color: textColor }}
+                                          className={`w-full min-w-[72px] h-11 font-mono text-xs font-medium tabular-nums rounded-[3px] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-offset-1 ${
+                                            isSelected
+                                              ? 'ring-2 ring-slate-900 ring-offset-1 font-semibold'
+                                              : isActivePair
+                                                ? 'outline-2 -outline-offset-2 outline-blue-700'
+                                                : 'hover:opacity-90'
+                                          }`}
+                                        >
+                                          {dist.toFixed(3)}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
                               );
                             })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                          </tbody>
+                        </table>
 
-                    {/* Compact Article Key for Row/Column Codes */}
-                    <dl className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
-                      {matrix.articles.map((art, idx) => (
-                        <div key={art.id} className="flex items-baseline gap-2 min-w-0">
-                          <dt className="font-mono font-semibold text-slate-900 shrink-0 w-7">
-                            {codes[idx]}
-                          </dt>
-                          <dd className="min-w-0 truncate text-slate-600" title={`${art.doi} — ${art.title}`}>
-                            <span className="font-mono text-[11px] text-slate-500">{art.doi}</span>
-                            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                            <span className="text-slate-700">{art.title}</span>
-                          </dd>
+                        {/* Structured Key Separating Translated Rows and Untranslated Columns */}
+                        <div className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                          <div>
+                            <p className="font-semibold text-slate-700 mb-1.5">
+                              Translated Rows ({matrix.translatedArticles.length})
+                            </p>
+                            <dl className="space-y-1">
+                              {matrix.translatedArticles.map((art, idx) => (
+                                <div key={art.id} className="flex items-baseline gap-2 min-w-0">
+                                  <dt className="font-mono font-semibold text-slate-900 shrink-0 w-7">
+                                    T{idx + 1}
+                                  </dt>
+                                  <dd
+                                    className="min-w-0 truncate text-slate-600"
+                                    title={`${art.doi} — ${art.title}`}
+                                  >
+                                    <span className="font-mono text-[11px] text-slate-500">
+                                      {art.doi}
+                                    </span>
+                                    <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="text-slate-700">{art.title}</span>
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </div>
+
+                          <div>
+                            <p className="font-semibold text-slate-700 mb-1.5">
+                              Untranslated Columns ({matrix.untranslatedArticles.length})
+                            </p>
+                            <dl className="space-y-1">
+                              {matrix.untranslatedArticles.map((art, idx) => (
+                                <div key={art.id} className="flex items-baseline gap-2 min-w-0">
+                                  <dt className="font-mono font-semibold text-slate-900 shrink-0 w-7">
+                                    U{idx + 1}
+                                  </dt>
+                                  <dd
+                                    className="min-w-0 truncate text-slate-600"
+                                    title={`${art.doi} — ${art.title}`}
+                                  >
+                                    <span className="font-mono text-[11px] text-slate-500">
+                                      {art.doi}
+                                    </span>
+                                    <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="text-slate-700">{art.title}</span>
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </div>
                         </div>
-                      ))}
-                    </dl>
+                      </>
+                    )}
                   </div>
                 </article>
               );
@@ -470,13 +546,12 @@ export function MatricesView({
             {resolvedSelection ? (
               (() => {
                 const { matrix, row, col } = resolvedSelection;
-                const artA = matrix.articles[row];
-                const artB = matrix.articles[col];
-                const codeA = getArticleCode(matrix.articles, row);
-                const codeB = getArticleCode(matrix.articles, col);
+                const tArt = matrix.translatedArticles[row];
+                const uArt = matrix.untranslatedArticles[col];
+                const rowCode = `T${row + 1}`;
+                const colCode = `U${col + 1}`;
                 const breakdown = matrix.breakdowns[row][col];
-                const isDiag = row === col;
-                const isActivePair = matrix.activePairKeys.has(`${artA.id}::${artB.id}`);
+                const isActivePair = matrix.activePairKeys.has(`${tArt.id}::${uArt.id}`);
 
                 return (
                   <>
@@ -487,16 +562,12 @@ export function MatricesView({
                             {matrix.journal} · <span className="font-mono">{matrix.year}</span>
                           </p>
                           <h2 className="mt-1 text-base font-semibold text-slate-900">
-                            Cell ({codeA}, {codeB})
+                            Cell ({rowCode}, {colCode})
                           </h2>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            {isDiag
-                              ? 'Self-comparison (diagonal)'
-                              : isActivePair
-                                ? 'Active Translated ↔ Untranslated pairing'
-                                : artA.kind === artB.kind
-                                  ? `Within-role comparison (${artA.kind} ↔ ${artB.kind})`
-                                  : 'Unpaired Translated ↔ Untranslated candidate'}
+                            {isActivePair
+                              ? 'Active Translated ↔ Untranslated pairing'
+                              : 'Candidate Translated ↔ Untranslated pair'}
                           </p>
                         </div>
 
@@ -543,25 +614,24 @@ export function MatricesView({
                     <div className="p-5 space-y-3 text-xs">
                       <div>
                         <p className="font-semibold text-slate-800">
-                          Row {codeA} · {artA.kind === 'translated' ? 'Translated' : 'Untranslated'}
+                          Row {rowCode} · Translated
+                          {tArt.originalLanguage ? ` (from ${tArt.originalLanguage})` : ''}
                         </p>
                         <p className="mt-0.5 text-sm font-medium text-slate-900 leading-snug">
-                          {artA.title}
+                          {tArt.title}
                         </p>
-                        <p className="mt-0.5 font-mono text-slate-500">{artA.doi}</p>
+                        <p className="mt-0.5 font-mono text-slate-500">{tArt.doi}</p>
                       </div>
 
-                      {!isDiag && (
-                        <div className="pt-3 border-t border-slate-100">
-                          <p className="font-semibold text-slate-800">
-                            Col {codeB} · {artB.kind === 'translated' ? 'Translated' : 'Untranslated'}
-                          </p>
-                          <p className="mt-0.5 text-sm font-medium text-slate-900 leading-snug">
-                            {artB.title}
-                          </p>
-                          <p className="mt-0.5 font-mono text-slate-500">{artB.doi}</p>
-                        </div>
-                      )}
+                      <div className="pt-3 border-t border-slate-100">
+                        <p className="font-semibold text-slate-800">
+                          Col {colCode} · Untranslated Control
+                        </p>
+                        <p className="mt-0.5 text-sm font-medium text-slate-900 leading-snug">
+                          {uArt.title}
+                        </p>
+                        <p className="mt-0.5 font-mono text-slate-500">{uArt.doi}</p>
+                      </div>
                     </div>
 
                     <div className="p-5 text-xs">
@@ -577,7 +647,11 @@ export function MatricesView({
                   </>
                 );
               })()
-            ) : null}
+            ) : (
+              <div className="p-6 text-center text-xs text-slate-500">
+                No Translated × Untranslated cells available to inspect in the current filter.
+              </div>
+            )}
           </aside>
         </div>
       )}

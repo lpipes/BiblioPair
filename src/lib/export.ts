@@ -61,16 +61,14 @@ export function buildPairingsCsv(pairs: ArticlePair[], articles: Article[]): str
 }
 
 /**
- * Exports a single (journal, year) stratum as a standard square symmetric N x N distance matrix CSV.
- * Ready for direct import into R (read.csv(..., row.names=1)) or pandas.
+ * Exports a single (journal, year) stratum as a rectangular M x K Translated (rows) x Untranslated (columns)
+ * distance matrix CSV on the fixed [0.0000, 1.0000] scale.
  */
 export function buildSingleMatrixCsv(matrix: StratumDistanceMatrix): string {
-  const labels = matrix.articles.map(
-    (a) => `${a.doi} [${a.kind === 'translated' ? 'T' : 'U'}]`
-  );
-  const header = ['doi_role', ...labels].map(csvEscape).join(',');
-  const rows = matrix.articles.map((_, i) =>
-    [labels[i], ...matrix.distances[i].map((d) => d.toFixed(4))]
+  const colHeaders = matrix.untranslatedArticles.map((u) => `${u.doi} [U]`);
+  const header = ['translated_doi \\ untranslated_doi', ...colHeaders].map(csvEscape).join(',');
+  const rows = matrix.translatedArticles.map((t, r) =>
+    [`${t.doi} [T]`, ...matrix.distances[r].map((d) => d.toFixed(4))]
       .map(csvEscape)
       .join(',')
   );
@@ -78,7 +76,8 @@ export function buildSingleMatrixCsv(matrix: StratumDistanceMatrix): string {
 }
 
 /**
- * Exports all (journal, year) pairwise distance matrices in tidy long-form CSV format on the shared [0, 1] scale.
+ * Exports all (journal, year) Translated x Untranslated pairwise distance matrices in tidy long-form CSV
+ * on the shared [0, 1] scale (strictly T x U pairs only; zero T x T or U x U pairs).
  */
 export function buildAllMatricesLongCsv(matrices: StratumDistanceMatrix[]): string {
   const headers = [
@@ -87,12 +86,10 @@ export function buildAllMatricesLongCsv(matrices: StratumDistanceMatrix[]): stri
     'metric',
     'distance_scale_min',
     'distance_scale_max',
-    'doi_a',
-    'role_a',
-    'group_a',
-    'doi_b',
-    'role_b',
-    'group_b',
+    'translated_doi',
+    'translated_group',
+    'untranslated_doi',
+    'untranslated_group',
     'is_active_pairing',
     'distance',
     'hybrid_distance',
@@ -104,13 +101,12 @@ export function buildAllMatricesLongCsv(matrices: StratumDistanceMatrix[]): stri
 
   const rows: string[] = [];
   for (const m of matrices) {
-    const n = m.articles.length;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const a = m.articles[i];
-        const b = m.articles[j];
-        const bd = m.breakdowns[i][j];
-        const isActive = m.activePairKeys.has(`${a.id}::${b.id}`);
+    for (let r = 0; r < m.translatedArticles.length; r++) {
+      const t = m.translatedArticles[r];
+      for (let c = 0; c < m.untranslatedArticles.length; c++) {
+        const u = m.untranslatedArticles[c];
+        const bd = m.breakdowns[r][c];
+        const isActive = m.activePairKeys.has(`${t.id}::${u.id}`);
         rows.push(
           [
             m.journal,
@@ -118,12 +114,10 @@ export function buildAllMatricesLongCsv(matrices: StratumDistanceMatrix[]): stri
             m.metric,
             m.scaleMin.toFixed(1),
             m.scaleMax.toFixed(1),
-            a.doi,
-            a.kind,
-            a.group,
-            b.doi,
-            b.kind,
-            b.group,
+            t.doi,
+            t.group,
+            u.doi,
+            u.group,
             isActive,
             bd.distance.toFixed(4),
             bd.hybridDistance.toFixed(4),
@@ -143,10 +137,11 @@ export function buildAllMatricesLongCsv(matrices: StratumDistanceMatrix[]): stri
 }
 
 /**
- * Exports all (journal, year) matrices as a structured JSON bundle preserving exact N x N arrays and universal scale metadata.
+ * Exports all (journal, year) Translated x Untranslated matrices as a structured JSON bundle on the unified [0, 1] scale.
  */
 export function buildAllMatricesJson(matrices: StratumDistanceMatrix[]): string {
   const payload = {
+    pairingPolicy: 'translated_x_untranslated_only',
     scale: { min: 0, max: 1, interpretation: '0.000 = perfect topic overlap, 1.000 = no topic overlap' },
     metric: matrices[0]?.metric ?? 'hybrid',
     stratumCount: matrices.length,
@@ -154,9 +149,13 @@ export function buildAllMatricesJson(matrices: StratumDistanceMatrix[]): string 
       journal: m.journal,
       year: m.year,
       groups: m.groups,
-      articles: m.articles.map((a) => ({
+      translatedRows: m.translatedArticles.map((a) => ({
         doi: a.doi,
-        role: a.kind,
+        group: a.group,
+        title: a.title,
+      })),
+      untranslatedColumns: m.untranslatedArticles.map((a) => ({
+        doi: a.doi,
         group: a.group,
         title: a.title,
       })),
